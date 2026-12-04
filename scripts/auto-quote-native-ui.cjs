@@ -19,7 +19,7 @@ const E=require('../src/engine.js');
    const started=Date.now();global.__nativeQuoteCalls=0;
    const require=process.getBuiltinModule('module').createRequire(app.getAppPath()+'/main.cjs');
    const {MarketQuoteService}=require('./market-quotes.cjs');
-   for(const key of ['configure','resume','fetch']){const original=MarketQuoteService.prototype[key];MarketQuoteService.prototype[key]=function(...args){this.now=()=>new Date(time+Date.now()-started);this.random=()=>0;if(key==='fetch')global.__minimizedAtFetch=BrowserWindow.getAllWindows()[0].isMinimized();return original.apply(this,args);};}
+   for(const key of ['configure','resume','fetch']){const original=MarketQuoteService.prototype[key];MarketQuoteService.prototype[key]=function(...args){this.now=()=>new Date(time+Date.now()-started);this.random=()=>0;if(key==='fetch')global.__hiddenAtFetch=!BrowserWindow.getAllWindows()[0].isVisible();return original.apply(this,args);};}
    const https=process.getBuiltinModule('https'),{EventEmitter}=process.getBuiltinModule('events');
    https.get=(options,callback)=>{
     global.__nativeQuoteCalls++;const req=new EventEmitter();req.destroy=()=>{};
@@ -66,16 +66,18 @@ const E=require('../src/engine.js');
   await page.getByRole('switch',{name:'自动更新行情'}).check();await healthy();await app.close();app=null;
   await launch();await expect(page.getByRole('switch',{name:'自动更新行情'})).toBeChecked();await healthy();assert.equal(await count(),0);
   console.log('PASS: original Chromium timers, enable/disable/repeated toggles, persisted enabled restart. Waiting for one real 60-second scheduled round.');
-  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].minimize());
-  assert.equal(await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isMinimized()),true);
+  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].close());
+  assert.deepEqual(await app.evaluate(({BrowserWindow})=>({count:BrowserWindow.getAllWindows().length,visible:BrowserWindow.getAllWindows()[0].isVisible()})),{count:1,visible:false});
   await expect.poll(()=>count(),{timeout:75000,intervals:[1000]}).toBe(1);
   await expect.poll(()=>read().stocks[0].quote).toBe('0.793');
-  assert.equal(await app.evaluate(()=>global.__minimizedAtFetch),true);
-  await app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].restore());await healthy();
+  assert.equal(await app.evaluate(()=>global.__hiddenAtFetch),true);
+  await app.evaluate(({app})=>app.emit('second-instance'));
+  await expect.poll(()=>app.evaluate(({BrowserWindow})=>BrowserWindow.getAllWindows()[0].isVisible())).toBe(true);
+  await healthy();
   await page.getByRole('switch',{name:'自动更新行情'}).uncheck();await expect.poll(()=>prefs().autoEnabled).toBe(false);
   assert.deepEqual(read().stocks[0].grid,grid);assert.deepEqual(read().trades,[]);assert.deepEqual(errors,[]);
   await app.close();app=null;await launch();await expect(page.getByRole('switch',{name:'自动更新行情'})).not.toBeChecked();assert.equal(await count(),0);assert.deepEqual(errors,[]);
-  console.log('PASS: one native 60-second automatic quote while minimized, cancellation, disabled restart, unchanged grid/trades. Quotes mocked; all data isolated.');
+  console.log('PASS: one native 60-second automatic quote while hidden in tray, second-instance restores, cancellation, disabled restart, unchanged grid/trades. Quotes mocked; all data isolated.');
  }catch(error){
   if(page&&!page.isClosed())console.error('Native regression diagnostics:',JSON.stringify({probe,errors,ui:await page.evaluate(()=>({toast:document.querySelector('#toast')?.textContent,status:document.querySelector('.auto-market-status')?.textContent}))}));
   throw error;

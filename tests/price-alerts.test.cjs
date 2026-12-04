@@ -1,7 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {PriceAlertStore}=require('../price-alerts.cjs');
-const {PriceNotifications,registerWindowsShortcut,APP_ID}=require('../price-notifications.cjs');
+const {PriceNotifications,registerWindowsShortcut,APP_ID,TOAST_ACTIVATOR_CLSID,activationId,toastXml,listenForActivation}=require('../price-notifications.cjs');
 const {EventEmitter}=require('node:events');
 const stock={id:'demo-stock',symbol:'512480',name:'测试 ETF',quote:'0.8',quoteMeta:null},ledger={stocks:[stock],trades:[]};
 const at=Date.parse('2026-11-20T02:00:00Z');
@@ -49,6 +49,32 @@ test('notification outcomes and click navigate without assuming delivery',()=>{
  assert.deepEqual(delivered,[[['event'],'submitted']]);assert.equal(registered,1);
  FakeNotification.last.emit('click');assert.deepEqual(clicked,[['demo-stock',['event']]]);
 });
+test('Windows toast carries its event id for cold and background activation',()=>{
+ const id='123e4567-e89b-42d3-a456-426614174000';
+ const xml=toastXml(id,'A&B','现价 < 目标 "值"');
+ assert.match(xml,/launch="grid-alert:123e4567-e89b-42d3-a456-426614174000"/);
+ assert.match(xml,/<text>A&amp;B<\/text>/);
+ assert.match(xml,/&lt; 目标 &quot;值&quot;/);
+ assert.equal(activationId({type:'click',arguments:'grid-alert:'+id}),id);
+ assert.equal(activationId({type:'action',arguments:'grid-alert:'+id}),'');
+ assert.equal(activationId({type:'click',arguments:'grid-alert:../../bad'}),'');
+});
+test('notification activation resolves the persisted event before opening its stock',()=>{
+ if(process.platform!=='win32')return;
+ let activate,opened;
+ const id='123e4567-e89b-42d3-a456-426614174000';
+ listenForActivation({handleActivation:callback=>{activate=callback;}},
+   eventId=>eventId===id?{stockId:'demo-stock'}:null,
+   (stockId,ids)=>{opened={stockId,ids};});
+ activate({type:'click',arguments:'grid-alert:'+id});
+ assert.deepEqual(opened,{stockId:'demo-stock',ids:[id]});
+ activate({type:'click',arguments:'grid-alert:00000000-0000-4000-8000-000000000000'});
+ assert.deepEqual(opened,{stockId:'',ids:[]});
+});
+test('project launcher opens the current packaged version',()=>{
+ const launcher=fs.readFileSync(path.join(__dirname,'..','打开小呆网格.cmd'),'utf8');
+ assert.ok(launcher.includes('release\\v'+require('../package.json').version+'\\XiaodaiGrid-win32-x64\\XiaodaiGrid.exe'));
+});
 test('unsupported and failed notifications retain the in-app event without retries',()=>{
  let outcomes=[];
  class Unsupported{static isSupported(){return false;}}
@@ -79,5 +105,6 @@ test('packaged startup refreshes the Start Menu shortcut with the current execut
   assert.equal(options.target,process.execPath);
   assert.equal(options.icon,process.execPath);
   assert.equal(options.appUserModelId,APP_ID);
+  assert.equal(options.toastActivatorClsid,TOAST_ACTIVATOR_CLSID);
  }finally{if(old===undefined)delete process.env.XIAODAI_GRID_DATA_DIR;else process.env.XIAODAI_GRID_DATA_DIR=old;}
 });

@@ -66,7 +66,17 @@ const E=require('../src/engine.js');
   await advance(60000);await expect.poll(()=>count()).toBe(1);await expect.poll(()=>prefs().failures).toBe(0);await expect(page.locator('[data-action="refresh-all"]')).toBeEnabled();
   await page.setViewportSize({width:1440,height:960});await page.screenshot({path:path.join(shots,'auto-quotes-enabled.png'),fullPage:true});
   await page.getByRole('switch',{name:'自动更新行情'}).uncheck();await app.close();app=null;await launch();await expect(page.getByRole('switch',{name:'自动更新行情'})).not.toBeChecked();await advance(120000);assert.equal(await count(),0);
+  await page.getByRole('combobox',{name:'刷新档位'}).selectOption('fast');
+  assert.equal(prefs().interval,'fast');
+  await page.getByRole('switch',{name:'自动更新行情'}).check();
+  await advance(29000);assert.equal(await count(),0);
+  await advance(1000);await expect.poll(()=>count()).toBe(1);
+  await app.close();app=null;await launch();
+  await expect(page.getByRole('combobox',{name:'刷新档位'})).toHaveValue('fast');
+  await page.getByRole('combobox',{name:'刷新档位'}).selectOption('standard');
+  assert.equal(prefs().interval,'standard');
+  await page.getByRole('switch',{name:'自动更新行情'}).uncheck();
   assert.deepEqual(read().stocks[0].grid,grid);assert.deepEqual(read().trades,[]);assert.deepEqual(errors,[]);
-  console.log('PASS: default off, persisted switch, 60s automatic quote, minimized refresh, manual cooldown, 2/5min failure backoff, restart, 429 prompt/pause, toggle protection, guarded manual resume, 960px layout, unchanged grid/trades. All prices mocked and ledger isolated.');
+  console.log('PASS: standard 60s and fast 30s updates, persisted speed and switch, minimized refresh, failure backoff, 429 pause, 960px layout, unchanged grid/trades. Quotes mocked and ledger isolated.');
  }finally{if(app)await app.close();fs.rmSync(dir,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exit(1);});

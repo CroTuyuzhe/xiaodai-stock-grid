@@ -40,10 +40,13 @@ const ICONS = {
 const icon = (name,extra='') => `<svg class="icon ${extra}" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]||ICONS.info}</svg>`;
 let state, dataDirectory='', page='overview', selectedStock='', saving=false, modalKind='', toastTimer;
 let quoteBusy=false,draftQuote=null;
-let marketStatus={autoEnabled:false,failures:0,nextAllowedAt:0,restriction:null},autoLoop=null,lastRestrictionNotice='';
+let marketStatus={autoEnabled:false,failures:0,nextAllowedAt:0,restriction:null},autoLoop=null,lastRestrictionNotice='',trayAvailable=false;
 let alertBook={rules:[],events:[],checks:{}},alertFocusStock='';
+let pendingAlertOpen=null;
+const autoInterval=()=>marketStatus.interval==='fast'?'30–60':'60–90';
 let filters={stock:'',type:'',query:'',from:'',to:''};
-function blankState() { return {version:1,revision:0,isDemo:false,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),stocks:[],trades:[]}; }
+let reviewFilter={from:'',to:'',symbol:''},journalView=false,estimateExpanded=false;
+function blankState() { return {version:1,revision:0,isDemo:false,createdAt:new Date().toISOString(),updatedAt:new Date().toISOString(),stocks:[],trades:[],reviews:[],estimates:{}}; }
 function demoState() {
   const s=blankState(); s.isDemo=true;
   const base={mode:'arithmetic',anchor:'10',step:'0.5',count:4,quantity:'100'};
@@ -60,6 +63,7 @@ function demoState() {
     {id:'demo-dividend-1',seq:8,stockId:'demo-stock-2',type:'dividend',date:'2026-11-06T09:30',amount:'80',fee:'0',tax:'8',otherFee:'0',note:'虚拟演示分红'},
     trade('demo-sell-4',9,'demo-stock-1','sell','2026-11-10T10:00','10.5','100','5','0.53','sell-1','demo-buy-4')
   ];
+  s.reviews=[{id:'demo-review-1',date:'2026-11-10',title:'示例：按计划复盘一轮网格',content:'今天按计划记录了买卖成交，并核对了买入批次和实际费用。下一次先检查券商交割单，再比较净利润与原定目标。\n此内容完全虚构，仅用于演示。',stockSymbol:'DEMO01',stockName:'示例科技',createdAt:'2026-11-10T08:00:00.000Z',updatedAt:'2026-11-10T08:00:00.000Z'}];
   return s;
 }
 function notify(message,error=false) { const el=$('#toast'); el.textContent=message; el.className=`show ${error?'error':''}`; clearTimeout(toastTimer); toastTimer=setTimeout(()=>el.className='',4500); }
@@ -108,29 +112,36 @@ function autoDescription(){
   if(marketStatus.error)return marketStatus.error;
   const r=marketStatus.restriction;
   if(r)return `${Q.SOURCES[r.source]} ${r.statusCode===429?'请求过于频繁':'拒绝访问'}（HTTP ${r.statusCode}）。查询已暂停；${marketTime(r.resumeAfter)} 后可手动恢复。原参考价已保留。`;
-  if(!marketStatus.autoEnabled)return '默认关闭；开启后仅在北京时间 9:30–11:30、13:00–15:00 随机每 60–90 秒更新。';
+  if(!marketStatus.autoEnabled)return `默认关闭；开启后仅在北京时间 9:30–11:30、13:00–15:00 随机每 ${autoInterval()} 秒更新。`;
   if(state.isDemo||!state.stocks.some(s=>supportedStock(s)))return '等待添加真实 A 股或场内 ETF 代码；演示代码不请求行情。';
   const next=autoLoop?.nextAt||marketStatus.nextAllowedAt;
   if(autoLoop?.running)return '正在自动获取行情，原参考价保留到成功返回。';
-  const prefix=!AutoQuotes.isTradingTime(Date.now())?'当前不在更新时段，等待下个周一至周五时段':marketStatus.failures?`连续 ${marketStatus.failures} 轮未完整成功，已降低更新频率`:'每轮随机间隔 60–90 秒，合并查询股票';
+  const prefix=!AutoQuotes.isTradingTime(Date.now())?'当前不在更新时段，等待下个周一至周五时段':marketStatus.failures?`连续 ${marketStatus.failures} 轮未完整成功，已降低更新频率`:`每轮随机间隔 ${autoInterval()} 秒，合并查询股票`;
   return `${prefix}${next?`；下次预计 ${marketTime(next)}`:''}（北京时间）。`;
 }
 function autoMarkup(){
   const restricted=!!marketStatus.restriction;
   return `<div class="auto-market ${restricted||marketStatus.error?'auto-market-warning':''}" data-auto-market>
-    <div class="auto-market-controls"><label class="auto-toggle"><input type="checkbox" role="switch" aria-label="自动更新行情" data-change="auto-quotes" ${marketStatus.autoEnabled?'checked':''} ${marketStatus.error||quoteBusy?'disabled':''}><span class="auto-switch" aria-hidden="true"></span><strong>自动更新行情</strong></label><span class="tag neutral">60–90 秒 · 随机间隔</span></div>
+    <div class="auto-market-controls"><label class="auto-toggle"><input type="checkbox" role="switch" aria-label="自动更新行情" data-change="auto-quotes" ${marketStatus.autoEnabled?'checked':''} ${marketStatus.error||quoteBusy?'disabled':''}><span class="auto-switch" aria-hidden="true"></span><strong>自动更新行情</strong></label><label class="auto-interval">刷新档位 <select aria-label="刷新档位" data-change="auto-interval" ${marketStatus.error||quoteBusy?'disabled':''}><option value="standard" ${marketStatus.interval!=='fast'?'selected':''}>标准 · 60–90 秒</option><option value="fast" ${marketStatus.interval==='fast'?'selected':''}>快速 · 30–60 秒</option></select></label></div>
     <p class="auto-market-status" role="status">${esc(autoDescription())}</p>
-    <div class="auto-market-foot"><small>周一至周五指定时段（暂未识别节假日） · 失败降频 · 受限暂停 · 退出后停止</small>${restricted?'<button class="btn small" data-action="resume-market">冷却后恢复查询</button>':''}</div>
+    <div class="auto-market-foot"><small>周一至周五指定时段（暂未识别节假日） · 失败降频 · 受限暂停 · ${trayAvailable?'关闭窗口后在托盘继续，托盘菜单退出后停止':'退出后停止'}</small>${restricted?'<button class="btn small" data-action="resume-market">冷却后恢复查询</button>':''}</div>
   </div>`;
 }
 function renderAutoStatus(){for(const el of $$('[data-auto-market]'))el.outerHTML=autoMarkup();}
+function openAlertStock({stockId}={}){
+  if(!state){pendingAlertOpen={stockId};return;}
+  closeModal();
+  if(state.stocks.some(s=>s.id===stockId)){selectedStock=stockId;page='grids';}
+  else {alertFocusStock='';page='alerts';}
+  render();window.scrollTo(0,0);
+}
 function restrictionMessage(){
   const r=marketStatus.restriction;if(!r)return;
   openModal({title:'行情接口访问受限',subtitle:`${Q.SOURCES[r.source]} · HTTP ${r.statusCode}`,body:`<p class="confirm-message">${esc(autoDescription())}</p><p class="muted">自动更新和手动查询均已暂停，不会立即切换备用来源继续重试。重启软件或切换开关会保留此冷却记录。交易记账、成本与利润计算仍可使用。</p><p class="muted">冷却结束后，在行情栏点击“冷却后恢复查询”。HTTP 403 只表示本次访问被拒绝，不代表已确认永久封禁。</p>`,buttons:'<button type="button" class="btn primary" data-action="close-modal">知道了</button>'});
 }
 function acceptMarketStatus(next,alert=false){
   if(!next)return;
-  marketStatus=next;autoLoop?.sync();renderAutoStatus();
+  marketStatus={...next,trayAvailable};autoLoop?.sync();renderAutoStatus();
   const key=next.restriction?`${next.restriction.source}-${next.restriction.detectedAt}`:'';
   if(alert&&key&&key!==lastRestrictionNotice){
     lastRestrictionNotice=key;
@@ -206,9 +217,34 @@ async function lookupSymbol(){
 
 function render() {
   const titles={overview:['账本总览','让每一档交易，都有清楚的记录。'],grids:['网格计划','设好档位，记录成交，按计划复盘。'],trades:['交易记录','买入、卖出、分红和送转股，完整留痕。'],report:['利润复盘','看清已落袋的收益，也看清仍在持仓中的波动。'],alerts:['价格提醒','设置目标价，查看触发与未读记录。'],guide:['网格说明','从第一只股票，到第一轮网格交易。'],settings:['账本与备份','你的交易数据，保存在自己的电脑里。']};
-  const t=titles[page];
-  $('#app').innerHTML=`<aside class="sidebar"><div class="brand"><div class="brand-symbol"><i></i><i></i><i></i><i></i></div><span>小呆网格<small>人民币交易账本</small></span></div><div class="workspace-label">我的交易空间</div><nav>${[['overview','账本总览'],['grids','网格计划'],['trades','交易记录'],['report','利润复盘'],['alerts','价格提醒']].map(([id,label])=>`<button data-action="navigate" data-page="${id}" class="nav-item ${page===id?'active':''}">${icon(id==='alerts'?'bell':id)}${label}${id==='alerts'&&(alertBook.events||[]).some(e=>!e.readAt)?`<span class="nav-count">${(alertBook.events||[]).filter(e=>!e.readAt).length}</span>`:''}${id==='grids'?`<span class="nav-count">${state.stocks.length}</span>`:''}</button>`).join('')}<div class="nav-divider"></div>${[['guide','网格说明'],['settings','账本与备份']].map(([id,label])=>`<button data-action="navigate" data-page="${id}" class="nav-item ${page===id?'active':''}">${icon(id)}${label}</button>`).join('')}</nav><div class="sidebar-bottom"><div class="local-indicator"><span></span>本地保存 · 人民币账本</div><p>有计划地交易<br>有依据地复盘</p><div class="profile"><div class="profile-avatar">呆</div><span>小呆的交易助手<small>本地账本 · v1.4.2</small></span></div></div></aside><div class="workspace"><header class="topbar"><span><i class="status-dot"></i>${state.isDemo?'演示账本':'我的人民币账本'}<span class="top-divider">/</span>${t[0]}</span><div class="topbar-right"><span>${localNow().slice(0,10).replaceAll('-',' / ')}</span><span class="currency-badge">CNY · 人民币</span><button class="icon-btn" aria-label="导出备份" title="导出完整备份" data-action="backup">${icon('save')}</button><span class="user-badge">呆</span></div></header><main><div class="page-heading"><div><div class="eyebrow">${page==='overview'?'交易工作台 · CNY':'小呆网格 / '+t[0]}</div><h1>${t[0]}</h1><p>${t[1]}</p></div><div class="heading-actions">${page==='alerts'?`${refreshButton()}<button class="btn primary" data-action="add-alert" ${!state.stocks.some(s=>supportedStock(s))||alertBook.error?'disabled':''}>${icon('plus')}添加价格提醒</button>`:page!=='guide'&&page!=='settings'?`${refreshButton()}<button class="btn" data-action="add-stock">${icon('plus')}添加股票</button><button class="btn primary" data-action="add-trade">${icon('plus')}记录成交</button>`:''}</div></div>${state.isDemo?`<div class="demo-banner"><span>${icon('info')}正在体验演示账本，所有股票、行情和成交均为虚拟示例。</span><button data-action="new-ledger">创建我的账本 ${icon('arrow')}</button></div>`:''}${quoteBar()}<div id="page-content">${({overview:overviewPage,grids:gridsPage,trades:tradesPage,report:reportPage,guide:guidePage,settings:settingsPage,alerts:()=>PriceAlertUI.page(state,alertBook,alertFocusStock,marketStatus)})[page]()}</div><footer><span>${icon('check')} ${window.desktop?'本机账本':'浏览器账本'} · 自动保存${state.updatedAt?' · '+new Date(state.updatedAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}):''}</span><span>行情按设置更新 · 档位提示以已保存参考价为准</span></footer></main></div>`;
+  const t=page==='report'&&journalView?['文字复盘','按日期记录计划、执行与改进。']:titles[page];
+  $('#app').innerHTML=`<aside class="sidebar"><div class="brand"><div class="brand-symbol"><i></i><i></i><i></i><i></i></div><span>小呆网格<small>人民币交易账本</small></span></div><div class="workspace-label">我的交易空间</div><nav>${[['overview','账本总览'],['grids','网格计划'],['trades','交易记录'],['report','利润复盘'],['alerts','价格提醒']].map(([id,label])=>`<button data-action="navigate" data-page="${id}" class="nav-item ${page===id?'active':''}">${icon(id==='alerts'?'bell':id)}${label}${id==='alerts'&&(alertBook.events||[]).some(e=>!e.readAt)?`<span class="nav-count">${(alertBook.events||[]).filter(e=>!e.readAt).length}</span>`:''}${id==='grids'?`<span class="nav-count">${state.stocks.length}</span>`:''}</button>`).join('')}<div class="nav-divider"></div>${[['guide','网格说明'],['settings','账本与备份']].map(([id,label])=>`<button data-action="navigate" data-page="${id}" class="nav-item ${page===id?'active':''}">${icon(id)}${label}</button>`).join('')}</nav><div class="sidebar-bottom"><div class="local-indicator"><span></span>本地保存 · 人民币账本</div><p>有计划地交易<br>有依据地复盘</p><div class="profile"><div class="profile-avatar">呆</div><span>小呆的交易助手<small>本地账本 · v1.4.3</small></span></div></div></aside><div class="workspace"><header class="topbar"><span><i class="status-dot"></i>${state.isDemo?'演示账本':'我的人民币账本'}<span class="top-divider">/</span>${t[0]}</span><div class="topbar-right"><span>${localNow().slice(0,10).replaceAll('-',' / ')}</span><span class="currency-badge">CNY · 人民币</span><button class="icon-btn" aria-label="导出备份" title="导出完整备份" data-action="backup">${icon('save')}</button><span class="user-badge">呆</span></div></header><main><div class="page-heading"><div><div class="eyebrow">${page==='overview'?'交易工作台 · CNY':'小呆网格 / '+t[0]}</div><h1>${t[0]}</h1><p>${t[1]}</p></div><div class="heading-actions">${page==='alerts'?`${refreshButton()}<button class="btn primary" data-action="add-alert" ${!state.stocks.some(s=>supportedStock(s))||alertBook.error?'disabled':''}>${icon('plus')}添加价格提醒</button>`:page!=='guide'&&page!=='settings'?`${refreshButton()}<button class="btn" data-action="add-stock">${icon('plus')}添加股票</button><button class="btn primary" data-action="add-trade">${icon('plus')}记录成交</button>`:''}</div></div>${state.isDemo?`<div class="demo-banner"><span>${icon('info')}正在体验演示账本，所有股票、行情和成交均为虚拟示例。</span><button data-action="new-ledger">创建我的账本 ${icon('arrow')}</button></div>`:''}${quoteBar()}<div id="page-content">${({overview:overviewPage,grids:gridsPage,trades:tradesPage,report:reportPage,guide:guidePage,settings:settingsPage,alerts:()=>PriceAlertUI.page(state,alertBook,alertFocusStock,marketStatus)})[page]()}</div><footer><span>${icon('check')} ${window.desktop?'本机账本':'浏览器账本'} · 自动保存${state.updatedAt?' · '+new Date(state.updatedAt).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}):''}</span><span>行情按设置更新 · 档位提示以已保存参考价为准</span></footer></main></div>`;
   autoLoop?.sync();renderAutoStatus();
+  if(page==='grids' && state.stocks.length) $('.grid-layout').insertAdjacentHTML('beforebegin',gridEstimatePage());
+  if(page==='report'&&journalView) {$('#page-content').innerHTML=reviewsPage();$('[data-page="report"]').classList.remove('active');$('.heading-actions').innerHTML='';}
+  if(page==='settings') $('.settings-actions')?.insertAdjacentHTML('afterend','<p class="muted">完整 JSON 备份同时包含文字复盘与逐档测算设置；交易 CSV 只含成交，不含复盘。</p>');
+  $('.profile small').textContent='本地账本 · v1.4.7';
+  $('.nav-divider').insertAdjacentHTML('beforebegin',`<button data-action="open-reviews" class="nav-item ${page==='report'&&journalView?'active':''}">${icon('guide')}文字复盘<span class="nav-count">${(state.reviews||[]).length}</span></button>`);
+}
+document.addEventListener('toggle',event=>{
+  if(event.target.matches('.estimate-panel')&&event.target.isConnected) estimateExpanded=event.target.open;
+},true);
+function gridEstimatePage() {
+  const stock=state.stocks.find(s=>s.id===selectedStock)||state.stocks[0];
+  const settings=state.estimates?.[stock.id]||{buyFee:'0',sellFee:'0',target:'1',tick:/ETF|基金/i.test(stock.name)?'0.001':'0.01'};
+  const rows=E.estimateGridLevels(stock.grid.levels,settings);
+  return `<details class="panel estimate-panel" ${estimateExpanded?'open':''}><summary class="estimate-toggle"><span>每档含费最低盈利测算</span>${icon('down')}</summary><div class="estimate-body"><form id="estimate-form" class="estimate-form" data-stock-id="${esc(stock.id)}">${field('单次买入费用 / 元','buyFee',settings.buyFee,'text','required inputmode="decimal"')}${field('单次卖出费用 / 元','sellFee',settings.sellFee,'text','required inputmode="decimal"')}${field('每档目标净利 / 元','target',settings.target,'text','required inputmode="decimal"')}<label class="field"><span>报价步长</span><select name="tick"><option value="0.01" ${settings.tick==='0.01'?'selected':''}>0.01 元 · 常见股票</option><option value="0.001" ${settings.tick==='0.001'?'selected':''}>0.001 元 · 常见场内基金</option></select></label><button class="btn primary" type="submit">${icon('check')}保存并测算</button></form>${rows.length?`<div class="table-wrap"><table class="estimate-table"><thead><tr><th>计划买入档</th><th class="num">买价 / 股数</th><th>上方相邻档参考价</th><th class="num">预计净利</th><th class="num">目标最低卖价</th><th>判断</th></tr></thead><tbody>${rows.map(r=>`<tr><td>${esc(r.level.label)}</td><td class="num mono">¥${price(r.level.price)} · ${qty(r.quantity)} 股</td><td>${r.next?`${esc(r.next.label)} · ¥${price(r.next.price)}`:'—'}</td><td class="num mono ${tone(r.plannedProfit)}">${r.plannedProfit==null?'—':`¥${signed(r.plannedProfit)}`}</td><td class="num mono">¥${price(r.minimumPrice)}</td><td>${r.meetsTarget?'<span class="tag sell">达到目标</span>':'<span class="tag watch">相邻档未达目标</span>'}</td></tr>`).join('')}</tbody></table></div>`:'<p class="empty-inline">暂无买入档位可测算。</p>'}<p class="grid-footnote">按每档计划股数、固定的买卖两侧费用和目标净利测算；最低卖价向上取整至所选报价步长。请按券商费率、税费、最低佣金和品种规则填入预计费用；实际价格、费用、滑点与可交易性以交割单为准。目标为 0 元时是保本价，不代表盈利。</p></div></details>`;
+}
+function reviewsPage() {
+  const reviews=(state.reviews||[]).filter(r=>(!reviewFilter.from||r.date>=reviewFilter.from)&&(!reviewFilter.to||r.date<=reviewFilter.to)&&(!reviewFilter.symbol||r.stockSymbol===reviewFilter.symbol)).sort((a,b)=>b.date.localeCompare(a.date)||b.updatedAt.localeCompare(a.updatedAt));
+  const symbols=[...new Set([...(state.reviews||[]).map(r=>r.stockSymbol),...state.stocks.map(s=>s.symbol)].filter(Boolean))].sort();
+  return `<section class="review-section"><div class="panel-head"><div><h2>按日期写文字复盘</h2><p>记录当天的计划、执行与改进；文字不参与成本和利润核算</p></div><button class="btn primary" data-action="add-review">${icon('plus')}写一篇复盘</button></div><div class="review-filters"><label class="date-filter">从<input type="date" data-change="review-from" value="${esc(reviewFilter.from)}" aria-label="复盘开始日期"></label><label class="date-filter">至<input type="date" data-change="review-to" value="${esc(reviewFilter.to)}" aria-label="复盘结束日期"></label><select data-change="review-symbol" aria-label="按股票筛选复盘"><option value="">全部股票</option>${symbols.map(s=>`<option value="${esc(s)}" ${reviewFilter.symbol===s?'selected':''}>${esc(s)}</option>`).join('')}</select><button class="text-btn" data-action="clear-reviews-filter">重置</button><span class="muted">共 ${reviews.length} 篇</span></div>${reviews.length?`<div class="review-list">${reviews.map(r=>`<article class="review-entry"><div class="review-date">${esc(r.date)}${r.stockSymbol?` · ${esc(r.stockName||r.stockSymbol)}（${esc(r.stockSymbol)}）`:''}</div><div class="review-entry-head"><h3>${esc(r.title)}</h3><div class="inline-actions"><button class="text-btn" data-action="edit-review" data-id="${esc(r.id)}">${icon('edit')}编辑</button><button class="text-btn danger-text" data-action="delete-review" data-id="${esc(r.id)}">${icon('trash')}删除</button></div></div><p class="review-content">${esc(r.content)}</p></article>`).join('')}</div>`:'<div class="empty-inline">这个日期范围还没有文字复盘。</div>'}</section>`;
+}
+function reviewModal(id='') {
+  const r=(state.reviews||[]).find(r=>r.id===id);
+  const stocks=state.stocks.map(s=>`<option value="${esc(s.symbol)}" ${r?.stockSymbol===s.symbol?'selected':''}>${esc(s.name)} · ${esc(s.symbol)}</option>`).join('');
+  const historical=r?.stockSymbol&&!state.stocks.some(s=>s.symbol===r.stockSymbol)?`<option value="${esc(r.stockSymbol)}" selected>${esc(r.stockName||r.stockSymbol)} · ${esc(r.stockSymbol)}（历史关联）</option>`:'';
+  openModal({title:r?'编辑文字复盘':'写文字复盘',subtitle:'按北京时间选择日期；可在同一天保存多篇。',form:'review',large:true,body:`<input type="hidden" name="id" value="${esc(r?.id||'')}"><div class="form-grid">${field('复盘日期','date',r?.date||localNow().slice(0,10),'date','required')}<label class="field"><span>关联股票（选填）</span><select name="stockSymbol"><option value="">全部市场 / 不关联股票</option>${stocks}${historical}</select></label></div>${field('标题','title',r?.title||'','text','required maxlength="100" placeholder="例如 今日网格执行与问题"')}<label class="field"><span>复盘内容</span><textarea name="content" rows="10" maxlength="10000" required placeholder="今天发生了什么？执行是否符合计划？下次要改进什么？">${esc(r?.content||'')}</textarea><small>最多 10000 字，仅保存在本地账本中。</small></label>`});
 }
 function metric(label,value,sub,iconName,cls='',main=false) { return `<div class="metric ${main?'metric-featured':''}"><div class="metric-title">${label}${icon(iconName)}</div><div class="metric-value ${cls}">${value}<small>${label==='已平仓批次'?'笔':'元'}</small></div><div class="metric-sub">${sub}</div></div>`; }
 function overviewPage() {
@@ -246,7 +282,7 @@ function reportPage() {
   const wins=matches.filter(m=>m.profit.gt(0)).length;
   return `<div class="metrics">${metric('已实现交易利润',signed(s.realized),'按卖出对应买入批次核算','cycle',tone(s.realized),true)}${metric('税后分红',cash(s.dividends),'税前分红 − 税费与其他费用','wallet')}${metric('累计全部费用',cash(s.fees),'佣金 + 税费 + 其他费用','trades')}${metric('已平仓批次',String(matches.length),matches.length?`${wins} 笔盈利 · ${matches.length-wins} 笔持平或亏损`:'等待完成第一轮交易','grids')}</div><section class="panel"><div class="panel-head"><div><h2>每只股票的收益账</h2><p>总利润 = 已实现交易利润 + 税后分红 + 持仓浮动盈亏</p></div><button class="btn small" data-action="export-csv">${icon('download')}导出交易明细</button></div>${s.positions.length?`<div class="table-wrap"><table><thead><tr><th>股票</th><th class="num">累计买入支出</th><th class="num">卖出净收入</th><th class="num">剩余成本</th><th class="num">交易利润</th><th class="num">税后分红</th><th class="num">浮动盈亏</th><th class="num">总利润</th></tr></thead><tbody>${s.positions.map(p=>`<tr><td>${stockName(p.stock)}</td><td class="num mono">${cash(p.buys)}</td><td class="num mono">${cash(p.sells)}</td><td class="num mono">${cash(p.basis)}</td><td class="num mono ${tone(p.realized)}">${signed(p.realized)}</td><td class="num mono">${cash(p.dividends)}</td><td class="num mono ${tone(p.unrealized)}">${signed(p.unrealized)}</td><td class="num mono ${tone(p.totalProfit)}">${signed(p.totalProfit)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty-inline">添加股票并记录成交后，即可查看利润复盘。</div>'}</section><section class="panel"><div class="panel-head"><div><h2>买卖配对明细</h2><p>指定批次优先；未指定批次按先进先出分摊。分红单独计入总收益。</p></div><span class="tag neutral">费用已分摊</span></div>${matches.length?`<div class="table-wrap"><table><thead><tr><th>股票</th><th>买入 → 卖出时间</th><th>买入档位 → 卖出档位</th><th class="num">已平仓股数</th><th class="num">买入含费成本</th><th class="num">卖出扣费收入</th><th class="num">配对净利润</th></tr></thead><tbody>${matches.map(m=>{const name=id=>m.stock.grid.levels.find(l=>l.id===id)?.label||'未指定';return `<tr><td>${stockName(m.stock)}</td><td class="mono">${esc(m.buyDate.slice(0,10))}<small class="cell-sub">→ ${esc(m.sellDate.slice(0,10))}</small></td><td>${esc(m.buyGridLabel||name(m.buyGrid))}<small class="cell-sub">→ ${esc(m.sellGridLabel||name(m.sellGrid))}</small></td><td class="num mono">${qty(m.quantity)}</td><td class="num mono">${cash(m.cost)}</td><td class="num mono">${cash(m.proceeds)}</td><td class="num mono ${tone(m.profit)}">${signed(m.profit)}</td></tr>`;}).join('')}</tbody></table></div>`:'<div class="empty-inline">记录一笔卖出后，会自动生成对应的买卖配对明细。</div>'}</section>`;
 }
-function guidePage() { return `<section class="guide-hero"><div class="eyebrow">从计划到记录</div><h2>把价格分成格子，<br>把每一次交易记清楚。</h2><p>网格是预先制定的一组价格与股数。价格落到买入档时观察买入机会，上到卖出档时观察卖出机会；实际成交后，再在这里记账。</p><div class="guide-grid-art"><span>11.000 <b>卖出 2 档</b></span><span>10.500 <b>卖出 1 档</b></span><span class="center">10.000 <b>基准档</b></span><span>9.500 <b>买入 1 档</b></span><span>9.000 <b>买入 2 档</b></span></div></section><div class="guide-steps">${[['01','设定股票代码','点击“添加股票”，填写代码和名称。例如代码填写 600000；点击“按代码获取名称和价格”可获取名称、最新成交价与行情时间。'],['02','生成网格档位','输入基准价、间距、上下档数和每档股数，生成后也可逐档修改价格与股数。'],['03','记录买入档位','在网格表点击“记买入”，核对实际成交时间、股数、成交价和费用。计划价与实际成交价分别保存。'],['04','卖出并核对利润','选择对应买入批次，或使用先进先出配对。部分卖出会自动分摊买入和卖出费用。']].map(([n,h,p])=>`<article><span>${n}</span><h3>${h}</h3><p>${p}</p></article>`).join('')}</div><div class="guide-columns"><section class="panel guide-copy"><h2>网格怎样计算？</h2><h3>等差网格 · 每档相差固定金额</h3><p>基准价 10 元，间距 0.5 元：买入 1 档为 9.5 元，买入 2 档为 9 元；卖出 1 档为 10.5 元，卖出 2 档为 11 元。</p><div class="formula">档位价格 = 基准价 + 档数 × 间距</div><h3>等比网格 · 相邻两档按固定倍率</h3><p>基准价 10 元，间距 5%：卖出 1 档为 10.5 元；买入 1 档为 10 ÷ 1.05 ≈ 9.524 元。向下使用除法，以保持相邻档位的倍率相同。</p><div class="formula">档位价格 = 基准价 × (1 + 间距%) ^ 档数</div><p class="muted">自动生成价格保留 3 位小数。实际交易请按该证券最小报价单位填写；每档股数需自行遵循相应交易规则。档位只是价格计划，不限制手动成交。</p></section><section class="panel guide-copy"><h2>成本和利润怎样核算？</h2><h3>每笔买入都有自己的成本</h3><p>买入含费成本 = 成交价 × 股数 + 佣金 + 税费 + 其他费用。卖出时按指定批次或先进先出扣减相应成本。</p><h3>平均持仓成本 ≠ 回本参考价</h3><p>平均持仓成本 = 未平仓买入批次的剩余含费成本 ÷ 剩余股数。回本参考价则进一步考虑累计卖出收入和税后分红，因此可能低于 0，且没有包含未来卖出费用。</p><div class="formula">总利润 = 已实现交易利润 + 税后分红 + 持仓浮动盈亏</div><p>也等于：持仓市值 + 卖出净收入 + 税后分红 − 累计买入含费支出。两种算法在同一账本内核对一致。</p><p class="muted">费用请按券商交割单填写；各笔费用先精确核算，界面金额展示到分，逐行展示的四舍五入可能与合计差 0.01 元。成本为本账本口径。</p></section></div><section class="panel guide-copy"><h2>使用时的几个约定</h2><div class="guide-columns"><div><h3>已有持仓怎么开始？</h3><p>先录入历史买入成交。没有逐笔资料时，可用“期初持仓”备注录入一笔汇总买入，成交价填写原含费总成本 ÷ 股数，费用填 0；此时利润只涵盖录入起点以后的变化。</p><h3>分红和送转股怎么记？</h3><p>分红填写税前金额及红利税。送转股填写股数变动倍率，例如每 10 股转增 3 股填写 1.3；成本总额不变，每股成本相应变化。除权后请重新检查网格与参考价。</p></div><div><h3>参考价与档位状态</h3><p>参考价可以手动填写，也可以点击“刷新全部行情”按股票代码获取。腾讯行情优先，失败后尝试新浪；无需 API Key。自动更新默认关闭。开启后仅在北京时间周一至周五 9:30–11:30、13:00–15:00 随机每 60–90 秒更新；午休、收盘和周末暂停。暂未识别法定节假日。触价只比较已保存参考价与计划价，不代表挂单或成交。</p><h3>行情时间与免费接口</h3><p>显示接口返回的行情时间与来源，请求时间单独保存在账本。非交易日、停牌或接口缓存可能返回较早的成交价；非今日行情会标注。零价格、无效代码、超时或失败均保留原价。免费公开接口可能调整或延迟，不保证持续可用。</p><h3>网格适用边界</h3><p>网格需要预留资金和可卖持仓。连续下跌时可能持续买入并累积亏损，持续上涨时可能提前卖出。软件记录已成交事项，不校验交易日、T+1、可用资金或券商订单。</p></div></div></section>`; }
+function guidePage() { return `<section class="guide-hero"><div class="eyebrow">从计划到记录</div><h2>把价格分成格子，<br>把每一次交易记清楚。</h2><p>网格是预先制定的一组价格与股数。价格落到买入档时观察买入机会，上到卖出档时观察卖出机会；实际成交后，再在这里记账。</p><div class="guide-grid-art"><span>11.000 <b>卖出 2 档</b></span><span>10.500 <b>卖出 1 档</b></span><span class="center">10.000 <b>基准档</b></span><span>9.500 <b>买入 1 档</b></span><span>9.000 <b>买入 2 档</b></span></div></section><div class="guide-steps">${[['01','设定股票代码','点击“添加股票”，填写代码和名称。例如代码填写 600000；点击“按代码获取名称和价格”可获取名称、最新成交价与行情时间。'],['02','生成网格档位','输入基准价、间距、上下档数和每档股数，生成后也可逐档修改价格与股数。'],['03','记录买入档位','在网格表点击“记买入”，核对实际成交时间、股数、成交价和费用。计划价与实际成交价分别保存。'],['04','卖出并核对利润','选择对应买入批次，或使用先进先出配对。部分卖出会自动分摊买入和卖出费用。']].map(([n,h,p])=>`<article><span>${n}</span><h3>${h}</h3><p>${p}</p></article>`).join('')}</div><div class="guide-columns"><section class="panel guide-copy"><h2>网格怎样计算？</h2><h3>等差网格 · 每档相差固定金额</h3><p>基准价 10 元，间距 0.5 元：买入 1 档为 9.5 元，买入 2 档为 9 元；卖出 1 档为 10.5 元，卖出 2 档为 11 元。</p><div class="formula">档位价格 = 基准价 + 档数 × 间距</div><h3>等比网格 · 相邻两档按固定倍率</h3><p>基准价 10 元，间距 5%：卖出 1 档为 10.5 元；买入 1 档为 10 ÷ 1.05 ≈ 9.524 元。向下使用除法，以保持相邻档位的倍率相同。</p><div class="formula">档位价格 = 基准价 × (1 + 间距%) ^ 档数</div><p class="muted">自动生成价格保留 3 位小数。实际交易请按该证券最小报价单位填写；每档股数需自行遵循相应交易规则。档位只是价格计划，不限制手动成交。</p></section><section class="panel guide-copy"><h2>成本和利润怎样核算？</h2><h3>每笔买入都有自己的成本</h3><p>买入含费成本 = 成交价 × 股数 + 佣金 + 税费 + 其他费用。卖出时按指定批次或先进先出扣减相应成本。</p><h3>平均持仓成本 ≠ 回本参考价</h3><p>平均持仓成本 = 未平仓买入批次的剩余含费成本 ÷ 剩余股数。回本参考价则进一步考虑累计卖出收入和税后分红，因此可能低于 0，且没有包含未来卖出费用。</p><div class="formula">总利润 = 已实现交易利润 + 税后分红 + 持仓浮动盈亏</div><p>也等于：持仓市值 + 卖出净收入 + 税后分红 − 累计买入含费支出。两种算法在同一账本内核对一致。</p><p class="muted">费用请按券商交割单填写；各笔费用先精确核算，界面金额展示到分，逐行展示的四舍五入可能与合计差 0.01 元。成本为本账本口径。</p></section></div><section class="panel guide-copy"><h2>使用时的几个约定</h2><div class="guide-columns"><div><h3>已有持仓怎么开始？</h3><p>先录入历史买入成交。没有逐笔资料时，可用“期初持仓”备注录入一笔汇总买入，成交价填写原含费总成本 ÷ 股数，费用填 0；此时利润只涵盖录入起点以后的变化。</p><h3>分红和送转股怎么记？</h3><p>分红填写税前金额及红利税。送转股填写股数变动倍率，例如每 10 股转增 3 股填写 1.3；成本总额不变，每股成本相应变化。除权后请重新检查网格与参考价。</p></div><div><h3>参考价与档位状态</h3><p>参考价可以手动填写，也可以点击“刷新全部行情”按股票代码获取。腾讯行情优先，失败后尝试新浪；无需 API Key。自动更新默认关闭。开启后仅在北京时间周一至周五 9:30–11:30、13:00–15:00 标准随机每 60–90 秒或快速随机每 30–60 秒更新；午休、收盘和周末暂停。暂未识别法定节假日。触价只比较已保存参考价与计划价，不代表挂单或成交。</p><h3>行情时间与免费接口</h3><p>显示接口返回的行情时间与来源，请求时间单独保存在账本。非交易日、停牌或接口缓存可能返回较早的成交价；非今日行情会标注。零价格、无效代码、超时或失败均保留原价。免费公开接口可能调整或延迟，不保证持续可用。</p><h3>网格适用边界</h3><p>网格需要预留资金和可卖持仓。连续下跌时可能持续买入并累积亏损，持续上涨时可能提前卖出。软件记录已成交事项，不校验交易日、T+1、可用资金或券商订单。</p></div></div></section>`; }
 function settingsPage() { return `<div class="settings-layout"><section class="panel settings-card"><div class="soft-icon">${icon('save')}</div><h2>账本与数据</h2><p>成交记录自动保存。退出再打开，继续你的计划。行情默认手动更新；开启自动更新后，仅在工作日指定时段随机更新，失败时降频，受限时暂停。</p><div class="definition-list"><div><span>当前账本</span><strong>${state.isDemo?'演示账本':'我的人民币账本'}</strong></div><div><span>股票数量 / 记录数量</span><strong>${state.stocks.length} / ${state.trades.length}</strong></div><div><span>记账币种</span><strong>人民币 CNY</strong></div><div><span>成本配对</span><strong>指定买入批次 / 先进先出</strong></div><div><span>数据保存方式</span><strong>${window.desktop?'本机文件 + 最近 30 次自动备份':'当前浏览器存储'}</strong></div></div>${window.desktop?`<div class="data-path">${esc(dataDirectory)}</div><button class="btn" data-action="folder">${icon('folder')}打开数据文件夹</button>`:'<div class="notice amber">浏览器清理数据会影响本账本，请定期导出完整备份。</div>'}</section><section class="panel settings-card"><div class="soft-icon">${icon('download')}</div><h2>备份、恢复与导出</h2><p>完整备份包含股票、档位、参考价和所有成交记录。</p><div class="settings-actions"><button class="btn primary" data-action="backup">${icon('download')}导出完整备份 JSON</button><button class="btn" data-action="export-csv">${icon('trades')}导出全部交易 CSV</button><button class="btn" data-action="import">${icon('folder')}导入备份 / 交易 CSV</button></div><p class="muted">JSON 恢复会替换当前账本，并在确认后生效。CSV 按记录 ID 去重并追加成交；CSV 不包含完整网格设置与参考价，建议同时保留 JSON 备份。股票代码请在表格软件中按文本保留前导零。</p></section><section class="panel settings-card full"><h2>创建空白账本</h2><p>${state.isDemo?'结束体验，从自己的第一只股票开始。':'新建前请先导出完整备份。创建后将清空当前股票、档位和交易记录。'}</p><button class="btn ${state.isDemo?'primary':'danger'}" data-action="new-ledger">${icon('plus')}创建我的空白账本</button></section></div>`; }
 function openModal({title,subtitle='',body,form='',large=false,buttons=''}) {
   closeModal(); modalKind=form;draftQuote=null;
@@ -324,7 +360,7 @@ async function prepareImport(file) {
   if(!file)return;
   if(file.name.toLowerCase().endsWith('.json')) {
     const next=JSON.parse(file.content.replace(/^\uFEFF/,''));E.validateState(next);pendingImport={state:next,name:file.name};
-    openModal({title:'恢复完整账本',subtitle:file.name,body:`<div class="import-summary"><strong>${next.stocks.length}</strong> 只股票 <strong>${next.trades.length}</strong> 条记录</div><p>恢复会替换当前账本（${state.stocks.length} 只股票、${state.trades.length} 条记录）。桌面版会保留恢复前的自动备份；建议先导出当前完整备份。</p>`,buttons:'<button type="button" class="btn" data-action="close-modal">取消</button><button type="button" class="btn danger" data-action="confirm-import">确认恢复账本</button>'});
+    openModal({title:'恢复完整账本',subtitle:file.name,body:`<div class="import-summary"><strong>${next.stocks.length}</strong> 只股票 <strong>${next.trades.length}</strong> 条交易 <strong>${(next.reviews||[]).length}</strong> 篇复盘</div><p>恢复会替换当前账本（${state.stocks.length} 只股票、${state.trades.length} 条交易、${(state.reviews||[]).length} 篇复盘）。桌面版会保留恢复前的自动备份；建议先导出当前完整备份。</p>`,buttons:'<button type="button" class="btn" data-action="close-modal">取消</button><button type="button" class="btn danger" data-action="confirm-import">确认恢复账本</button>'});
   }else if(file.name.toLowerCase().endsWith('.csv')) {
     const result=E.importCsv(state,file.content,uid);pendingImport={state:result.state,name:file.name};
     openModal({title:'导入交易 CSV',subtitle:file.name,body:`<div class="import-summary"><strong>${result.added}</strong> 条新记录 <strong>${result.skipped}</strong> 条重复记录</div><p>新增记录会追加到当前账本，保存前已核对时间顺序与持仓股数。重复记录按 ID 跳过。CSV 中新增的股票需设置网格，参考价可点击行情按钮获取。</p>`,buttons:'<button type="button" class="btn" data-action="close-modal">取消</button><button type="button" class="btn primary" data-action="confirm-import">确认导入</button>'});
@@ -342,7 +378,13 @@ document.addEventListener('click',async event=>{
     if(a==='refresh-all')await refreshQuotes();
     if(a==='refresh-one')await refreshQuotes(id);
     if(a==='lookup-symbol')await lookupSymbol();
-    if(a==='navigate'){page=button.dataset.page;render();window.scrollTo(0,0);}
+    if(a==='navigate'){journalView=false;page=button.dataset.page;render();window.scrollTo(0,0);}
+    if(a==='open-reviews'){journalView=true;page='report';render();window.scrollTo(0,0);}
+    if(a==='add-review')reviewModal();
+    if(a==='edit-review')reviewModal(id);
+    if(a==='delete-review')confirmModal('删除文字复盘','删除后将从当前账本移除这篇复盘。','confirm-delete-review',id,'删除复盘');
+    if(a==='confirm-delete-review'){const next=copy(state);next.reviews=(next.reviews||[]).filter(r=>r.id!==id);await commit(next);closeModal();notify('复盘已删除');}
+    if(a==='clear-reviews-filter'){reviewFilter={from:'',to:'',symbol:''};render();}
     if(a==='add-stock')stockModal();
     if(a==='add-alert')alertModal(id||alertFocusStock);
     if(a==='edit-alert')alertModal('',id);
@@ -366,7 +408,7 @@ document.addEventListener('click',async event=>{
     if(a==='generate-grid') { const f=formObject();const levels=E.generateLevels({...f,count:Number(f.count)});$('#grid-editor').innerHTML=gridEditor(levels);$('#form-error').hidden=true; }
     if(a==='delete-stock')deleteStockModal(id);
     if(a==='stock-trades'){closeModal();filters={stock:id,type:'',query:'',from:'',to:''};page='trades';render();window.scrollTo(0,0);}
-    if(a==='confirm-delete-stock'){if(!state.stocks.some(s=>s.id===id))throw new Error('这只股票已不存在，请重新选择');if(state.trades.some(t=>t.stockId===id))throw new Error('已有成交记录的股票不能直接删除，请先查看该股记录');const next=copy(state);next.stocks=next.stocks.filter(s=>s.id!==id);await commit(next);if(selectedStock===id)selectedStock='';if(filters.stock===id)filters.stock='';closeModal();render();notify('已删除股票及其网格档位');}
+    if(a==='confirm-delete-stock'){if(!state.stocks.some(s=>s.id===id))throw new Error('这只股票已不存在，请重新选择');if(state.trades.some(t=>t.stockId===id))throw new Error('已有成交记录的股票不能直接删除，请先查看该股记录');const next=copy(state);next.stocks=next.stocks.filter(s=>s.id!==id);if(next.estimates)delete next.estimates[id];await commit(next);if(selectedStock===id)selectedStock='';if(filters.stock===id)filters.stock='';closeModal();render();notify('已删除股票及其网格档位');}
     if(a==='delete-trade')confirmModal('删除这条成交记录','删除后将重新核算全部后续成本与利润。如果造成历史超卖或批次缺失，删除将被阻止。','confirm-delete-trade',id,'删除记录');
     if(a==='confirm-delete-trade'){const next=copy(state);next.trades=next.trades.filter(t=>t.id!==id);await commit(next);closeModal();notify('记录已删除，成本已重算');}
     if(a==='backup')await exportFile('json');
@@ -375,11 +417,15 @@ document.addEventListener('click',async event=>{
     if(a==='clear-filter'){filters={stock:'',type:'',query:'',from:'',to:''};render();}
     if(a==='import'){if(window.desktop)await prepareImport(await desktop.import());else $('#file-import').click();}
     if(a==='confirm-import'&&pendingImport){const replace=pendingImport.name.toLowerCase().endsWith('.json');const next={...pendingImport.state,revision:state.revision};await commit(next);if(replace&&window.desktop?.resetAlerts)alertBook=await desktop.resetAlerts();pendingImport=null;selectedStock='';alertFocusStock='';closeModal();notify('导入成功，账本已重新核算');}
-    if(a==='new-ledger')confirmModal('创建我的空白账本',state.isDemo?'创建后将移除虚拟演示数据，你可以填写自己的股票代码和网格档位。':'这会清空当前账本。请确认已导出完整 JSON 备份，再创建空白账本。','confirm-new-ledger','','创建空白账本');
-    if(a==='confirm-new-ledger'){await commit({...blankState(),revision:state.revision});if(window.desktop?.resetAlerts)alertBook=await desktop.resetAlerts();selectedStock='';alertFocusStock='';filters={stock:'',type:'',query:'',from:'',to:''};page='overview';closeModal();render();notify('你的空白账本已创建');stockModal();}
+    if(a==='new-ledger')confirmModal('创建我的空白账本',state.isDemo?'创建后将移除虚拟演示数据，你可以填写自己的股票代码和网格档位。':'这会清空当前账本，包括成交、复盘和测算设置。请确认已导出完整 JSON 备份。','confirm-new-ledger','','创建空白账本');
+    if(a==='confirm-new-ledger'){await commit({...blankState(),revision:state.revision});if(window.desktop?.resetAlerts)alertBook=await desktop.resetAlerts();selectedStock='';alertFocusStock='';filters={stock:'',type:'',query:'',from:'',to:''};reviewFilter={from:'',to:'',symbol:''};page='overview';closeModal();render();notify('你的空白账本已创建');stockModal();}
   }catch(e){showFormError(e);}
 });
 document.addEventListener('submit',async event=>{
+  if(event.target.id==='estimate-form'){
+    event.preventDefault();if(saving)return;
+    try{const f=Object.fromEntries(new FormData(event.target).entries()),id=event.target.dataset.stockId,stock=state.stocks.find(s=>s.id===id);if(!stock)throw new Error('股票不存在');E.estimateGridLevels(stock.grid.levels,f);const next=copy(state);next.estimates={...next.estimates,[id]:{buyFee:f.buyFee,sellFee:f.sellFee,target:f.target,tick:f.tick}};await commit(next);notify('费用假设已保存，逐档测算已更新');}catch(e){notify(e.message,true);}return;
+  }
   if(event.target.getAttribute('id')!=='modal-form')return;event.preventDefault();
   if(saving||quoteBusy){notify('正在保存或获取行情，请稍候');return;}
   const f=formObject(),form=event.target.dataset.form;
@@ -389,12 +435,24 @@ document.addEventListener('submit',async event=>{
       alertFocusStock=f.stockId;page='alerts';closeModal();render();notify('价格提醒已保存');return;
     }
     const next=copy(state);
+    if(form==='review'){
+      const old=(next.reviews||[]).find(r=>r.id===f.id),stock=state.stocks.find(s=>s.symbol===f.stockSymbol);
+      const r={id:old?.id||uid(),date:f.date,title:f.title.trim(),content:f.content.trim(),stockSymbol:f.stockSymbol||'',stockName:stock?.name||(old?.stockSymbol===f.stockSymbol?old.stockName:''),createdAt:old?.createdAt||new Date().toISOString(),updatedAt:new Date().toISOString()};
+      if(f.id&&!old)throw new Error('复盘不存在，请重新打开');
+      next.reviews=(next.reviews||[]).filter(item=>item.id!==r.id);next.reviews.push(r);await commit(next);closeModal();notify('文字复盘已保存');return;
+    }
     if(form==='stock') {
       const old=next.stocks.find(s=>s.id===f.id),levels=$$('#grid-editor tbody tr').map(row=>({id:row.dataset.levelId,side:row.dataset.levelSide,label:$('[name="level-label"]',row).value.trim(),price:$('[name="level-price"]',row).value.trim(),quantity:$('[name="level-quantity"]',row).value.trim()}));
       const stock={id:old?.id||uid(),symbol:(()=>{try{return Q.normalizeSymbol(f.symbol).code;}catch{return f.symbol.trim().toUpperCase();}})(),name:f.name.trim(),quote:f.quote.trim(),quoteAt:old&&old.quote===f.quote.trim()?old.quoteAt:localNow(),grid:{mode:f.mode,anchor:f.anchor,step:f.step,count:Number(f.count),quantity:f.quantity,levels}};
       let sameCode=false;try{sameCode=old&&Q.normalizeSymbol(old.symbol).key===Q.normalizeSymbol(stock.symbol).key;}catch{sameCode=old?.symbol===stock.symbol;}
+      let lookedUpNewCode=false;try{lookedUpNewCode=!!draftQuote&&Q.normalizeSymbol(stock.symbol).key===draftQuote.key&&stock.quote===draftQuote.price;}catch{}
+      if(old&&!sameCode){
+        if(next.trades.some(t=>t.stockId===old.id))throw new Error('这只股票已有成交、分红或送转记录，不能直接修改代码。请先核对历史记录。');
+        if(alertBook.rules?.some(r=>r.stockId===old.id))throw new Error('这只股票已有价格提醒，请先删除旧代码的提醒再修改代码。');
+        if(stock.quote&&!lookedUpNewCode&&event.target.dataset.quoteEdited!=='true')throw new Error('股票代码已更改，不能沿用旧代码的参考价。请清空参考价、手动填写新价格，或按新代码获取行情。');
+      }
       if(old&&sameCode&&!draftQuote&&f.quote.trim()===event.target.dataset.originalQuote){stock.quote=old.quote;stock.quoteAt=old.quoteAt;if(old.quoteMeta)stock.quoteMeta=copy(old.quoteMeta);}
-      if(draftQuote&&Q.normalizeSymbol(stock.symbol).key===draftQuote.key&&stock.quote===draftQuote.price){stock.quoteAt=draftQuote.marketAt.slice(0,16);stock.quoteMeta=Q.metadata(draftQuote);}
+      if(lookedUpNewCode){stock.quoteAt=draftQuote.marketAt.slice(0,16);stock.quoteMeta=Q.metadata(draftQuote);}
       else if(sameCode&&old.quote===stock.quote&&old.quoteMeta){stock.quoteAt=old.quoteAt;stock.quoteMeta=copy(old.quoteMeta);}
       if(!levels.length)throw new Error('请先生成网格档位');
       E.numeric(f.anchor,'基准价',true);E.numeric(f.step,'间距',true);E.numeric(f.quantity,'每档股数',true);
@@ -415,8 +473,14 @@ document.addEventListener('change',async event=>{
       catch(error){renderAutoStatus();throw error;}
       return;
     }
+    if(a==='auto-interval'){
+      try{const next=await desktop.configureMarketInterval(target.value);autoLoop?.stop();acceptMarketStatus(next);render();}
+      catch(error){renderAutoStatus();throw error;}
+      return;
+    }
     if(modalKind==='stock'&&target.name==='mode')$('#modal-form').dataset.gridEdited='true';
     if(a.startsWith('filter-')) {filters[a.slice(7)]=target.value;render();}
+    if(a.startsWith('review-')) {reviewFilter[a.slice(7)]=target.value;render();}
     if(a==='trade-type'||a==='trade-stock'||a==='trade-date') {const f=formObject();if(a==='trade-stock'){f.gridLevel='';f.buyTradeId='';f.price='';}tradeModal(f.stockId,f.type,{id:f.id,draft:f});}
     if(a==='trade-level'){const f=formObject(),s=state.stocks.find(s=>s.id===f.stockId),l=s.grid.levels.find(l=>l.id===f.gridLevel);if(l){$('[name="price"]').value=l.price;$('[name="quantity"]').value=l.quantity;}updateTradePreview();}
     if(a==='trade-preview')updateTradePreview();
@@ -424,6 +488,8 @@ document.addEventListener('change',async event=>{
 });
 document.addEventListener('input',event=>{
   if(modalKind==='stock'){
+    if(event.target.name==='symbol')delete $('#modal-form').dataset.quoteEdited;
+    if(event.target.name==='quote')$('#modal-form').dataset.quoteEdited='true';
     if(['symbol','quote'].includes(event.target.name)){draftQuote=null;const status=$('#lookup-status');if(status)status.textContent='输入已更改，可再次按代码获取行情。';}
     if(['anchor','step','count','quantity','level-price','level-quantity','level-label'].includes(event.target.name))$('#modal-form').dataset.gridEdited='true';
   }
@@ -435,12 +501,13 @@ $('#file-import').addEventListener('change',async event=>{
 });
 (async()=>{
   try {
-    if(window.desktop){const loaded=await desktop.load();state=loaded.state;dataDirectory=loaded.dataDirectory;marketStatus=loaded.market||marketStatus;alertBook=loaded.alerts||alertBook;
+    if(window.desktop){const loaded=await desktop.load();state=loaded.state;dataDirectory=loaded.dataDirectory;marketStatus=loaded.market||marketStatus;marketStatus.trayAvailable=loaded.trayAvailable===true;alertBook=loaded.alerts||alertBook;trayAvailable=loaded.trayAvailable===true;
       desktop.onAlertsChanged(next=>{alertBook=next;if(state)render();});
-      desktop.onAlertOpen(({stockId})=>{alertFocusStock=state?.stocks.some(s=>s.id===stockId)?stockId:'';page='alerts';if(state)render();});
+      desktop.onAlertOpen(openAlertStock);
     }
     else {const raw=localStorage.getItem('xiaodai-grid-ledger-v1');state=raw?JSON.parse(raw):null;}
     if(!state){state={...blankState(),revision:0};await commit(demoState());}else{E.validateState(state);render();}
+    if(window.desktop?.consumeAlertOpen){const open=await desktop.consumeAlertOpen()||pendingAlertOpen;pendingAlertOpen=null;if(open)openAlertStock(open);}
     if(window.desktop?.configureMarket){
       autoLoop=new AutoQuotes.Loop({getStatus:()=>marketStatus,isEligible:()=>!state.isDemo&&state.stocks.some(s=>supportedStock(s)),isReady:()=>!quoteBusy&&!saving,refresh:()=>refreshQuotes('',true),onChange:renderAutoStatus});
       autoLoop.sync();

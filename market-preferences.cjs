@@ -1,11 +1,15 @@
 "use strict";
 const fs = require('node:fs');
 const path = require('node:path');
-const defaults = () => ({autoEnabled:false, failures:0, nextAllowedAt:0, restriction:null});
+const defaults = () => ({autoEnabled:false, interval:'standard', failures:0, nextAllowedAt:0, restriction:null});
 function normalize(value) {
   if (!value || typeof value.autoEnabled !== 'boolean') throw new Error('行情设置格式无效');
   const out = defaults();
   out.autoEnabled = value.autoEnabled;
+  if (value.interval !== undefined) {
+    if (!['standard','fast'].includes(value.interval)) throw new Error('Invalid update interval');
+    out.interval = value.interval;
+  }
   if (Number.isInteger(value.failures) && value.failures >= 0) out.failures = Math.min(value.failures, 1000);
   if (Number.isSafeInteger(value.nextAllowedAt) && value.nextAllowedAt >= 0) out.nextAllowedAt = value.nextAllowedAt;
   if (value.restriction != null) {

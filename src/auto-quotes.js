@@ -4,7 +4,10 @@
 })(typeof globalThis!=='undefined'?globalThis:this,function(){
   'use strict';
   const MINUTE=60000,DAY=86400000,OFFSET=8*60*MINUTE;
-  function randomDelay(random=Math.random){return (60+Math.min(30,Math.max(0,Math.floor(random()*31))))*1000;}
+  function randomDelay(random=Math.random,interval='standard'){
+    const min=interval==='fast'?30:60;
+    return (min+Math.min(30,Math.max(0,Math.floor(random()*31))))*1000;
+  }
   function sessions(time){
     const shifted=new Date(time+OFFSET),day=shifted.getUTCDay();
     if(day===0||day===6)return [];
@@ -18,9 +21,9 @@
     }
     throw new Error('无法确定下个行情更新时段');
   }
-  function plan(time,notBefore=0,random=Math.random){
-    const candidate=Math.max(time+randomDelay(random),notBefore);
-    return isTradingTime(candidate)?candidate:nextSession(candidate)+randomDelay(random);
+  function plan(time,notBefore=0,random=Math.random,interval='standard'){
+    const candidate=Math.max(time+randomDelay(random,interval),notBefore);
+    return isTradingTime(candidate)?candidate:nextSession(candidate)+randomDelay(random,interval);
   }
   class Loop {
     // Native Window timers require their host receiver, even when stored on a Loop.
@@ -38,7 +41,7 @@
       }
       if(this.running){this.mode='fetching';this.onChange();return;}
       if(this.nextAt<=time||!isTradingTime(this.nextAt)||this.nextAt<(status.nextAllowedAt||0)){
-        this.nextAt=plan(time,status.nextAllowedAt||0,this.random);
+        this.nextAt=plan(time,status.nextAllowedAt||0,this.random,status.interval);
       }
       this.mode=!isTradingTime(time)?'outside':status.failures?'backoff':'waiting';
       this.timer=this.setTimer(()=>this.tick(),Math.max(1,Math.min(this.nextAt-time,2147483647)));

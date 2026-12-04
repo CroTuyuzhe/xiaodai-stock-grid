@@ -112,9 +112,51 @@
       return { ...level, remaining, everBought, touched, filled: remaining.gt(0), eligible: level.side === 'buy' ? !remaining.gt(0) : p.quantity.gte(level.quantity) };
     });
   }
+  function estimateGridLevels(levels, settings) {
+    if (!Array.isArray(levels)) throw new Error('网格档位无效');
+    const buyFee = numeric(settings.buyFee, '预计买入费用');
+    const sellFee = numeric(settings.sellFee, '预计卖出费用');
+    const target = numeric(settings.target, '目标净利润');
+    if (!['0.01', '0.001'].includes(settings.tick)) throw new Error('请选择正确的报价步长');
+    const tick = D(settings.tick);
+    const ordered = [...levels].sort((a,b) => D(a.price).cmp(b.price));
+    return ordered.filter(l => l.side === 'buy').map(level => {
+      const buyPrice = numeric(level.price, '买入档价', true);
+      const quantity = numeric(level.quantity, '每档股数', true);
+      if (!quantity.isInteger()) throw new Error('每档股数须为整数');
+      const next = ordered.find(l => D(l.price).gt(buyPrice));
+      const plannedProfit = next ? D(next.price).minus(buyPrice).mul(quantity).minus(buyFee).minus(sellFee) : null;
+      const minimumPrice = buyPrice.mul(quantity).plus(buyFee).plus(sellFee).plus(target).div(quantity).div(tick).ceil().mul(tick);
+      return {level, next, plannedProfit, minimumPrice, meetsTarget:plannedProfit != null && plannedProfit.gte(target), quantity};
+    });
+  }
   function validateState(state) {
     if (!state || state.version !== 1 || !Array.isArray(state.stocks) || !Array.isArray(state.trades)) throw new Error('账本格式不正确或版本不受支持');
     if (state.stocks.length > 1000 || state.trades.length > 100000) throw new Error('账本超过容量限制');
+    if (state.reviews != null) {
+      if (!Array.isArray(state.reviews) || state.reviews.length > 10000) throw new Error('复盘记录无效或超过容量限制');
+      const reviewIds = new Set();
+      for (const r of state.reviews) {
+        if (!r || typeof r.id !== 'string' || !r.id || reviewIds.has(r.id)) throw new Error('复盘 ID 重复或无效');
+        reviewIds.add(r.id);
+        if (typeof r.date !== 'string' || !validDate(`${r.date}T00:00`)) throw new Error('复盘日期无效');
+        if (typeof r.title !== 'string' || !r.title.trim() || r.title.length > 100) throw new Error('复盘标题须为 1 至 100 个字符');
+        if (typeof r.content !== 'string' || !r.content.trim() || r.content.length > 10000) throw new Error('复盘正文须为 1 至 10000 个字符');
+        if (typeof r.stockSymbol !== 'string' || r.stockSymbol.length > 20 || (r.stockSymbol && !/^[A-Za-z0-9.\-]+$/.test(r.stockSymbol))) throw new Error('复盘股票代码无效');
+        if (typeof r.stockName !== 'string' || r.stockName.length > 50) throw new Error('复盘股票名称无效');
+        if (typeof r.createdAt !== 'string' || !Number.isFinite(Date.parse(r.createdAt)) || typeof r.updatedAt !== 'string' || !Number.isFinite(Date.parse(r.updatedAt))) throw new Error('复盘时间无效');
+      }
+    }
+    if (state.estimates != null) {
+      if (!state.estimates || Array.isArray(state.estimates) || typeof state.estimates !== 'object') throw new Error('测算设置无效');
+      for (const [id, settings] of Object.entries(state.estimates)) {
+        if (!state.stocks.some(s => s.id === id) || !settings || typeof settings !== 'object') throw new Error('测算关联股票无效');
+        numeric(settings.buyFee, '预计买入费用');
+        numeric(settings.sellFee, '预计卖出费用');
+        numeric(settings.target, '目标净利润');
+        if (!['0.01', '0.001'].includes(settings.tick)) throw new Error('报价步长无效');
+      }
+    }
     if (typeof state.isDemo !== 'boolean') throw new Error('账本演示标记无效');
     const stockIds = new Set(), symbols = new Set(), tradeIds = new Set(), sequences = new Set();
     for (const s of state.stocks) {
@@ -217,5 +259,5 @@
     validateState(copy);
     return { state:copy,added,skipped };
   }
-  return { D, Decimal, numeric, validDate, fees, sortedTrades, calculateStock, summarize, generateLevels, gridStatus, validateState, exportCsv, parseCsv, importCsv, CSV_HEADERS, TYPE_ZH };
+  return { D, Decimal, numeric, validDate, fees, sortedTrades, calculateStock, summarize, generateLevels, gridStatus, estimateGridLevels, validateState, exportCsv, parseCsv, importCsv, CSV_HEADERS, TYPE_ZH };
 });

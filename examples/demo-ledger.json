@@ -297,5 +297,18 @@
       "buyTradeId": "demo-buy-4",
       "note": "虚拟演示成交"
     }
-  ]
+  ],
+  "reviews": [
+    {
+      "id": "demo-review-1",
+      "date": "2026-11-10",
+      "title": "示例：按计划复盘一轮网格",
+      "content": "今天按计划记录了买卖成交，并核对了买入批次和实际费用。下一次先检查券商交割单，再比较净利润与原定目标。\n此内容完全虚构，仅用于演示。",
+      "stockSymbol": "DEMO01",
+      "stockName": "示例科技",
+      "createdAt": "2026-11-10T08:00:00.000Z",
+      "updatedAt": "2026-11-10T08:00:00.000Z"
+    }
+  ],
+  "estimates": {}
 }

@@ -68,14 +68,23 @@ class MarketQuoteService{
     if(typeof enabled!=='boolean')throw new Error('自动行情开关无效');
     const current=this.status(),time=this.now().getTime();
     current.autoEnabled=enabled;
-    if(enabled)current.nextAllowedAt=Math.max(current.nextAllowedAt,time+A.randomDelay(this.random));
+    if(enabled)current.nextAllowedAt=Math.max(current.nextAllowedAt,time+A.randomDelay(this.random,current.interval));
+    return this.update(current);
+  }
+  configureInterval(interval){
+    if(!['standard','fast'].includes(interval))throw new Error('Invalid update interval');
+    const current=this.status();
+    current.interval=interval;
+    if(current.autoEnabled&&!current.restriction&&!current.failures){
+      current.nextAllowedAt=this.now().getTime()+A.randomDelay(this.random,interval);
+    }
     return this.update(current);
   }
   resume(){
     const next=this.status(),time=this.now().getTime();
     if(!next.restriction)return next;
     if(time<next.restriction.resumeAfter)throw new Error('接口仍在冷却中，请在提示时间后再恢复查询');
-    next.restriction=null;next.failures=0;next.nextAllowedAt=time+A.randomDelay(this.random);
+    next.restriction=null;next.failures=0;next.nextAllowedAt=time+A.randomDelay(this.random,next.interval);
     return this.update(next);
   }
   restrict(provider,error){
@@ -129,7 +138,7 @@ class MarketQuoteService{
       const results=keys.map(key=>found.get(key)||{key,code:unique.get(key).code,error:reasons.get(key)||'暂无可用行情'});
       if(!restricted&&keys.length){
         const current=this.status(),failed=results.some(q=>q.error),failures=failed?current.failures+1:0;
-        const delay=failed&&current.autoEnabled?[120000,300000,900000][Math.min(failures-1,2)]+Math.floor(this.random()*31000):current.autoEnabled?A.randomDelay(this.random):0;
+        const delay=failed&&current.autoEnabled?[120000,300000,900000][Math.min(failures-1,2)]+Math.floor(this.random()*31000):current.autoEnabled?A.randomDelay(this.random,current.interval):0;
         this.update({...current,failures,nextAllowedAt:Math.max(retryAt,this.now().getTime()+delay)});
       }
       return {results,invalid,requestedAt:fetchedAt,restricted,market:this.status()};

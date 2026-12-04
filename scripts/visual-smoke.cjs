@@ -34,6 +34,9 @@ const path=require('node:path');
         await audit(page,`${id} ${width}`);
         if(width===1440||width===960)await page.screenshot({path:path.join(screenshots,`${id}-${width}.png`),fullPage:true});
       }
+      await page.locator('[data-action="open-reviews"]').click();
+      await audit(page,`journal ${width}`);
+      if(width===1440||width===960)await page.screenshot({path:path.join(screenshots,`journal-${width}.png`),fullPage:true});
     }
     await page.setViewportSize({width:1440,height:960});
     await page.locator('[data-action="navigate"][data-page="overview"]').first().click();
