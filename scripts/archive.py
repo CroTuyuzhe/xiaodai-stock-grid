@@ -12,6 +12,10 @@ with zipfile.ZipFile(archive,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=
 with zipfile.ZipFile(archive) as z:
     bad=z.testzip()
     if bad is not None:raise RuntimeError(f'压缩包校验失败: {bad}')
-sha=hashlib.sha256(archive.read_bytes()).hexdigest()
+digest=hashlib.sha256()
+with archive.open('rb') as source:
+    for chunk in iter(lambda: source.read(1024*1024), b''):
+        digest.update(chunk)
+sha=digest.hexdigest()
 (archive.parent/'SHA256SUMS.txt').write_text(f'{sha}  {archive.name}\n',encoding='utf-8')
 print(json.dumps({'version':version,'archive':str(archive),'sizeMB':round(archive.stat().st_size/1024/1024,1),'sha256':sha,'archiveIntegrity':'PASS'},ensure_ascii=True))
